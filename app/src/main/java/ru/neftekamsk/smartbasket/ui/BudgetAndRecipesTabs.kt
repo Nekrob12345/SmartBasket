@@ -24,85 +24,37 @@ fun BudgetTab(
     products: List<ProductEntity>
 ) {
     val scope = rememberCoroutineScope()
-    var selectedPeriod by remember(budget?.periodType) {
-        mutableStateOf(budget?.periodType ?: PeriodType.WEEK)
-    }
-    var budgetInput by remember(budgetTotal) {
-        mutableStateOf(if (budgetTotal > 0) budgetTotal.toInt().toString() else "")
-    }
-    var daysInput by remember(budgetDays) {
-        mutableStateOf(budgetDays.toString())
-    }
-    var membersInput by remember(budget?.familyMembers) {
-        mutableStateOf((budget?.familyMembers ?: 2).toString())
-    }
+    var period by remember(budget?.periodType) { mutableStateOf(budget?.periodType ?: PeriodType.WEEK) }
+    var sum by remember(budgetTotal) { mutableStateOf(if (budgetTotal > 0) budgetTotal.toInt().toString() else "") }
+    var days by remember(budgetDays) { mutableStateOf(budgetDays.toString()) }
+    var people by remember(budget?.familyMembers) { mutableStateOf((budget?.familyMembers ?: 2).toString()) }
+    val d = (days.toIntOrNull() ?: 1).coerceAtLeast(1)
 
-    val parsedDays = (daysInput.toIntOrNull() ?: 1).coerceAtLeast(1)
-    val perDay = budgetLeft / parsedDays
-
-    Text("Остаток бюджета: %.2f ₽".format(budgetLeft), style = MaterialTheme.typography.titleMedium)
-    Text("На $parsedDays дн. — примерно %.2f ₽ в день".format(perDay))
-    Spacer(Modifier.height(10.dp))
-
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        PeriodType.entries.forEach { period ->
+    Text("Остаток бюджета: %.2f ₽ (%.2f ₽/день)".format(budgetLeft, budgetLeft / d))
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        PeriodType.entries.forEach { p ->
             FilterChip(
-                selected = selectedPeriod == period,
+                selected = period == p,
                 onClick = {
-                    selectedPeriod = period
-                    daysInput = when (period) {
+                    period = p
+                    days = when (p) {
                         PeriodType.WEEK -> "7"
                         PeriodType.MONTH -> "30"
-                        PeriodType.CUSTOM -> daysInput
+                        PeriodType.CUSTOM -> days
                     }
                 },
-                label = { Text(period.label) }
+                label = { Text(p.label) }
             )
         }
     }
-    Spacer(Modifier.height(8.dp))
-    OutlinedTextField(
-        value = budgetInput,
-        onValueChange = { budgetInput = it.filter(Char::isDigit) },
-        label = { Text("Бюджет на период, ₽") },
-        modifier = Modifier.fillMaxWidth()
-    )
-    Spacer(Modifier.height(8.dp))
-    OutlinedTextField(
-        value = daysInput,
-        onValueChange = {
-            daysInput = it.filter(Char::isDigit)
-            selectedPeriod = PeriodType.CUSTOM
-        },
-        label = { Text("Количество дней") },
-        modifier = Modifier.fillMaxWidth()
-    )
-    Spacer(Modifier.height(8.dp))
-    OutlinedTextField(
-        value = membersInput,
-        onValueChange = { membersInput = it.filter(Char::isDigit) },
-        label = { Text("Человек в семье") },
-        modifier = Modifier.fillMaxWidth()
-    )
-    Spacer(Modifier.height(12.dp))
+    OutlinedTextField(sum, { sum = it.filter(Char::isDigit) }, label = { Text("Бюджет, ₽") }, modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(days, { days = it.filter(Char::isDigit); period = PeriodType.CUSTOM }, label = { Text("Дней") }, modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(people, { people = it.filter(Char::isDigit) }, label = { Text("Человек") }, modifier = Modifier.fillMaxWidth())
     Button(onClick = {
-        val amount = budgetInput.toDoubleOrNull() ?: 0.0
-        val days = (daysInput.toIntOrNull() ?: 1).coerceAtLeast(1)
-        val people = (membersInput.toIntOrNull() ?: 1).coerceAtLeast(1)
-        scope.launch {
-            dao.saveBudget(
-                BudgetSettings(
-                    amountRub = amount,
-                    periodType = selectedPeriod,
-                    periodDays = days,
-                    familyMembers = people
-                )
-            )
-        }
-    }) {
-        Text("Сохранить бюджет")
-    }
-    Spacer(Modifier.height(12.dp))
+        val a = sum.toDoubleOrNull() ?: 0.0
+        val cnt = (people.toIntOrNull() ?: 1).coerceAtLeast(1)
+        scope.launch { dao.saveBudget(BudgetSettings(amountRub = a, periodType = period, periodDays = d, familyMembers = cnt)) }
+    }) { Text("Сохранить бюджет") }
     Text(OfflineBudgetAdvisor.suggestFromPantry(budgetLeft, pantry, products))
 }
 
@@ -117,145 +69,106 @@ fun RecipesTab(
     prices: List<StorePriceEntity>
 ) {
     val scope = rememberCoroutineScope()
-    var onlyInBudget by remember { mutableStateOf(true) }
-    var recipeTitle by remember { mutableStateOf("") }
-    var baseServings by remember { mutableStateOf("4") }
-    var ingredientName by remember { mutableStateOf("") }
-    var ingredientAmount by remember { mutableStateOf("300") }
+    val pantry by dao.observePantry().collectAsState(initial = emptyList())
+    var limitText by remember(budgetLeft) { mutableStateOf(if (budgetLeft > 0) budgetLeft.toInt().toString() else "1000") }
+    var picked by remember { mutableStateOf<List<Long>>(emptyList()) }
+    var summary by remember { mutableStateOf("") }
+    var title by remember { mutableStateOf("") }
+    var servings by remember { mutableStateOf("4") }
+    var ingName by remember { mutableStateOf("") }
+    var ingAmt by remember { mutableStateOf("300") }
+    val pMap = products.associateBy { it.id }
+    val hMap = pantry.associateBy { it.productId }
 
-    val productMap = products.associateBy { it.id }
-
-    fun estimateRecipePacksRub(recipe: RecipeEntity): Double? {
-        val recipeIngs = ingredients.filter { it.recipeId == recipe.id }
-        if (recipeIngs.isEmpty()) return null
+    fun costOf(list: List<RecipeEntity>): Pair<Double, Int> {
+        val need = mutableMapOf<Long, Double>()
+        list.forEach { r ->
+            ingredients.filter { it.recipeId == r.id }.forEach { i ->
+                val p = pMap[i.productId] ?: return@forEach
+                if (!p.excluded) need[p.id] = (need[p.id] ?: 0.0) + i.amountForBaseServings
+            }
+        }
         var total = 0.0
-        var hasAnyPrice = false
-        for (ing in recipeIngs) {
-            val item = productMap[ing.productId] ?: continue
-            val bestPrice = prices
-                .filter { it.productId == item.id }
-                .minByOrNull { it.promoPriceRub ?: it.priceRub }
-            val packSize = bestPrice?.packSize?.takeIf { it > 0.0 } ?: item.defaultPackSize
-            val packs = ceil(max(0.0, ing.amountForBaseServings) / packSize).toInt()
-            val unitRub = bestPrice?.promoPriceRub ?: bestPrice?.priceRub
-            if (unitRub != null) {
-                hasAnyPrice = true
-                total += packs * unitRub
-            }
+        var noPrice = 0
+        need.forEach { (pid, amt) ->
+            val p = pMap[pid] ?: return@forEach
+            val miss = max(0.0, amt - (hMap[pid]?.quantity ?: 0.0))
+            if (miss <= 0.0) return@forEach
+            val best = prices.filter { it.productId == pid }.minByOrNull { it.promoPriceRub ?: it.priceRub }
+            val pack = best?.packSize?.takeIf { it > 0.0 } ?: p.defaultPackSize
+            val rub = best?.promoPriceRub ?: best?.priceRub
+            if (rub == null) noPrice++ else total += ceil(miss / pack).toInt() * rub
         }
-        return if (hasAnyPrice) total else null
+        return total to noPrice
     }
 
-    FilterChip(
-        selected = onlyInBudget,
-        onClick = { onlyInBudget = !onlyInBudget },
-        label = { Text("Укладываются в остаток %.0f ₽".format(budgetLeft)) }
-    )
-    Spacer(Modifier.height(8.dp))
-    OutlinedTextField(
-        value = recipeTitle,
-        onValueChange = { recipeTitle = it },
-        label = { Text("Название рецепта") },
-        modifier = Modifier.fillMaxWidth()
-    )
-    Spacer(Modifier.height(6.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-            value = baseServings,
-            onValueChange = { baseServings = it.filter(Char::isDigit) },
-            label = { Text("Порций") },
-            modifier = Modifier.weight(1f)
-        )
-        OutlinedTextField(
-            value = ingredientName,
-            onValueChange = { ingredientName = it },
-            label = { Text("Ингредиент") },
-            modifier = Modifier.weight(2f)
-        )
-        OutlinedTextField(
-            value = ingredientAmount,
-            onValueChange = { ingredientAmount = it.filter { ch -> ch.isDigit() || ch == '.' } },
-            label = { Text("Кол-во, г") },
-            modifier = Modifier.weight(1f)
-        )
-    }
-    Spacer(Modifier.height(8.dp))
-    Button(onClick = {
-        if (recipeTitle.isBlank()) return@Button
-        val servings = (baseServings.toIntOrNull() ?: 1).coerceAtLeast(1)
-        val amount = ingredientAmount.toDoubleOrNull() ?: 0.0
-        scope.launch {
-            val rId = dao.upsertRecipe(
-                RecipeEntity(title = recipeTitle.trim(), baseServings = servings)
-            )
-            if (ingredientName.isNotBlank() && amount > 0.0) {
-                val existing = products.firstOrNull {
-                    it.name.equals(ingredientName.trim(), ignoreCase = true)
+    LazyColumn {
+        item {
+            OutlinedTextField(limitText, { limitText = it.filter(Char::isDigit) }, label = { Text("Сумма на подборку, ₽") }, modifier = Modifier.fillMaxWidth())
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    val limit = limitText.toDoubleOrNull() ?: max(0.0, budgetTotal)
+                    val sorted = recipes.sortedWith(compareByDescending<RecipeEntity> { it.isFavorite }.thenBy { costOf(listOf(it)).first })
+                    val chosen = mutableListOf<RecipeEntity>()
+                    var missing = 0
+                    for (r in sorted) {
+                        val (c, u) = costOf(chosen + r)
+                        if (c <= limit) {
+                            chosen.add(r)
+                            missing = u
+                        }
+                    }
+                    picked = chosen.map { it.id }
+                    val (fin, _) = costOf(chosen)
+                    summary = if (chosen.isEmpty()) "В %.0f ₽ ничего не уложилось.".format(limit)
+                    else "Блюд: ${chosen.size}, упаковками: %.2f ₽ из %.0f ₽ (без цен: $missing)".format(fin, limit)
+                }) { Text("Подобрать набор") }
+                if (picked.isNotEmpty()) {
+                    OutlinedButton(onClick = {
+                        scope.launch {
+                            picked.forEachIndexed { idx, id ->
+                                val r = recipes.firstOrNull { it.id == id } ?: return@forEachIndexed
+                                dao.upsertMenuEntry(MenuEntryEntity(dayOffset = idx, recipeId = r.id, servings = r.baseServings))
+                            }
+                            summary = "Подборка добавлена в меню."
+                        }
+                    }) { Text("В меню") }
                 }
-                val pId = existing?.id ?: dao.upsertProduct(
-                    ProductEntity(
-                        name = ingredientName.trim(),
-                        unit = UnitType.GRAM,
-                        defaultPackSize = 900.0
-                    )
-                )
-                dao.upsertRecipeIngredient(
-                    RecipeIngredientEntity(
-                        recipeId = rId,
-                        productId = pId,
-                        amountForBaseServings = amount
-                    )
-                )
             }
-            recipeTitle = ""
-            ingredientName = ""
+            if (summary.isNotEmpty()) Text(summary)
+            OutlinedTextField(title, { title = it }, label = { Text("Новый рецепт") }, modifier = Modifier.fillMaxWidth())
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(servings, { servings = it.filter(Char::isDigit) }, label = { Text("Порц.") }, modifier = Modifier.weight(1f))
+                OutlinedTextField(ingName, { ingName = it }, label = { Text("Ингредиент") }, modifier = Modifier.weight(2f))
+                OutlinedTextField(ingAmt, { ingAmt = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text("г") }, modifier = Modifier.weight(1f))
+            }
+            Button(onClick = {
+                if (title.isBlank()) return@Button
+                val s = (servings.toIntOrNull() ?: 1).coerceAtLeast(1)
+                val a = ingAmt.toDoubleOrNull() ?: 0.0
+                scope.launch {
+                    val rid = dao.upsertRecipe(RecipeEntity(title = title.trim(), baseServings = s))
+                    if (ingName.isNotBlank() && a > 0.0) {
+                        val pid = products.firstOrNull { it.name.equals(ingName.trim(), true) }?.id
+                            ?: dao.upsertProduct(ProductEntity(name = ingName.trim(), unit = UnitType.GRAM, defaultPackSize = 900.0))
+                        dao.upsertRecipeIngredient(RecipeIngredientEntity(rid, pid, a))
+                    }
+                    title = ""
+                    ingName = ""
+                }
+            }) { Text("Сохранить рецепт") }
+            HorizontalDivider(Modifier.padding(vertical = 6.dp))
         }
-    }) {
-        Text("Сохранить рецепт")
-    }
-    Spacer(Modifier.height(10.dp))
-
-    val filteredRecipes = recipes.filter { recipe ->
-        val cost = estimateRecipePacksRub(recipe)
-        !onlyInBudget || budgetTotal <= 0.0 || cost == null || cost <= budgetLeft
-    }
-
-    if (filteredRecipes.isEmpty()) {
-        Text("Под текущий бюджет рецептов пока нет.")
-    } else {
-        LazyColumn {
-            items(filteredRecipes) { recipe ->
-                val cost = estimateRecipePacksRub(recipe)
-                val costLabel = if (cost != null) {
-                    "целыми упаковками ~ %.2f ₽".format(cost)
-                } else {
-                    "укажите цены во вкладке «Магазины»"
-                }
-                Text("${if (recipe.isFavorite) "★ " else ""}${recipe.title} (${recipe.baseServings} порц.) — $costLabel")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = {
-                        scope.launch {
-                            dao.upsertMenuEntry(
-                                MenuEntryEntity(
-                                    dayOffset = 0,
-                                    recipeId = recipe.id,
-                                    servings = recipe.baseServings
-                                )
-                            )
-                        }
-                    }) {
-                        Text("В меню")
-                    }
-                    TextButton(onClick = {
-                        scope.launch {
-                            dao.upsertRecipe(recipe.copy(isFavorite = !recipe.isFavorite))
-                        }
-                    }) {
-                        Text(if (recipe.isFavorite) "Убрать из избранного" else "В избранное")
-                    }
-                }
-                HorizontalDivider(Modifier.padding(vertical = 6.dp))
+        items(recipes) { r ->
+            val (cost, noPrice) = costOf(listOf(r))
+            val mark = if (r.id in picked) "✓ " else ""
+            val priceText = if (noPrice > 0 && cost == 0.0) "нет цен" else "%.2f ₽".format(cost)
+            Text("$mark${if (r.isFavorite) "★ " else ""}${r.title} (${r.baseServings} порц.) — $priceText")
+            Row {
+                TextButton(onClick = { scope.launch { dao.upsertMenuEntry(MenuEntryEntity(dayOffset = 0, recipeId = r.id, servings = r.baseServings)) } }) { Text("В меню") }
+                TextButton(onClick = { scope.launch { dao.upsertRecipe(r.copy(isFavorite = !r.isFavorite)) } }) { Text(if (r.isFavorite) "Убрать ★" else "В избранное") }
             }
+            HorizontalDivider()
         }
     }
 }
