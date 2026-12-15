@@ -8,7 +8,7 @@ import org.json.JSONObject
 
 object RegionPricesLoader {
     private const val PRICES_URL =
-        "https://githubusercontent.com"
+        "https://raw.githubusercontent.com/Nekrob12345/SmartBasket/refs/heads/main/prices.json"
 
     suspend fun loadForRegion(
         region: String,
