@@ -524,4 +524,4 @@ HorizontalDivider(Modifier.padding(vertical = 6.dp))
 }
 }
 }
-}
+
