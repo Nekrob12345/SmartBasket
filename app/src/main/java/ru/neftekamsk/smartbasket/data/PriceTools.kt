@@ -12,7 +12,7 @@ data class CsvImportResult(
 
 object PriceTools {
     fun openStoreSearch(context: Context, storeName: String, productName: String) {
-        val encoded = URLEncoder.encode(productName, "UTF-8")
+        val encoded = URLEncoder.encode("$storeName Нефтекамск $productName цена", "UTF-8")
         val url = when {
             storeName.contains("Пятёрочка", ignoreCase = true) ||
                 storeName.contains("Пятерочка", ignoreCase = true) ->
@@ -20,7 +20,7 @@ object PriceTools {
             storeName.contains("Магнит", ignoreCase = true) ->
                 "https://magnit.ru"
             else ->
-                "https://yandex.ru{URLEncoder.encode("$storeName Нефтекамск $productName цена", "UTF-8")}"
+                "https://yandex.ru"
         }
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -63,8 +63,6 @@ object PriceTools {
                 val storeKey = storeName.lowercase()
                 val storeId = storesByName[storeKey]?.id ?: run {
                     dao.insertStores(listOf(StoreEntity(name = storeName)))
-                    val placeholder = StoreEntity(id = -(storesByName.size + 1L), name = storeName)
-                    storesByName[storeKey] = placeholder
                     skipped++
                     return@forEach
                 }
