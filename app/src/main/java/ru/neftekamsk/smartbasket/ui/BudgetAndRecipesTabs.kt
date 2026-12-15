@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlin.math.ceil
 import kotlin.math.max
@@ -69,7 +70,9 @@ fun RecipesTab(
     prices: List<StorePriceEntity>
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val pantry by dao.observePantry().collectAsState(initial = emptyList())
+    val stores by dao.observeStores().collectAsState(initial = emptyList())
     var limitText by remember(budgetLeft) { mutableStateOf(if (budgetLeft > 0) budgetLeft.toInt().toString() else "1000") }
     var picked by remember { mutableStateOf<List<Long>>(emptyList()) }
     var summary by remember { mutableStateOf("") }
@@ -79,6 +82,7 @@ fun RecipesTab(
     var ingAmt by remember { mutableStateOf("300") }
     val pMap = products.associateBy { it.id }
     val hMap = pantry.associateBy { it.productId }
+    val statStoreId = stores.firstOrNull { it.name == BashstatPrices.STORE_NAME }?.id
 
     fun costOf(list: List<RecipeEntity>): Pair<Double, Int> {
         val need = mutableMapOf<Long, Double>()
@@ -94,7 +98,9 @@ fun RecipesTab(
             val p = pMap[pid] ?: return@forEach
             val miss = max(0.0, amt - (hMap[pid]?.quantity ?: 0.0))
             if (miss <= 0.0) return@forEach
-            val best = prices.filter { it.productId == pid }.minByOrNull { it.promoPriceRub ?: it.priceRub }
+            val all = prices.filter { it.productId == pid }
+            val fact = all.filter { it.storeId != statStoreId }
+            val best = (fact.ifEmpty { all }).minByOrNull { it.promoPriceRub ?: it.priceRub }
             val pack = best?.packSize?.takeIf { it > 0.0 } ?: p.defaultPackSize
             val rub = best?.promoPriceRub ?: best?.priceRub
             if (rub == null) noPrice++ else total += ceil(miss / pack).toInt() * rub
@@ -105,7 +111,7 @@ fun RecipesTab(
     LazyColumn {
         item {
             OutlinedTextField(limitText, { limitText = it.filter(Char::isDigit) }, label = { Text("Сумма на подборку, ₽") }, modifier = Modifier.fillMaxWidth())
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Button(onClick = {
                     val limit = limitText.toDoubleOrNull() ?: max(0.0, budgetTotal)
                     val sorted = recipes.sortedWith(compareByDescending<RecipeEntity> { it.isFavorite }.thenBy { costOf(listOf(it)).first })
@@ -122,7 +128,7 @@ fun RecipesTab(
                     val (fin, _) = costOf(chosen)
                     summary = if (chosen.isEmpty()) "В %.0f ₽ ничего не уложилось.".format(limit)
                     else "Блюд: ${chosen.size}, упаковками: %.2f ₽ из %.0f ₽ (без цен: $missing)".format(fin, limit)
-                }) { Text("Подобрать набор") }
+                }) { Text("Подобрать") }
                 if (picked.isNotEmpty()) {
                     OutlinedButton(onClick = {
                         scope.launch {
@@ -134,6 +140,21 @@ fun RecipesTab(
                         }
                     }) { Text("В меню") }
                 }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = {
+                    scope.launch {
+                        val n = StarterRecipes.install(dao, recipes, products)
+                        summary = if (n > 0) "Добавлено рецептов: $n" else "База уже загружена."
+                    }
+                }) { Text("База рецептов") }
+                OutlinedButton(onClick = {
+                    scope.launch {
+                        val n = BashstatPrices.loadBaseline(dao, stores, products)
+                        summary = if (n < 0) "Нажмите «Цены РБ» ещё раз." else "Загружено цен РБ: $n"
+                    }
+                }) { Text("Цены РБ") }
+                OutlinedButton(onClick = { StarterRecipes.searchWeb(context, title.ifBlank { ingName }) }) { Text("Сеть") }
             }
             if (summary.isNotEmpty()) Text(summary)
             OutlinedTextField(title, { title = it }, label = { Text("Новый рецепт") }, modifier = Modifier.fillMaxWidth())
@@ -167,8 +188,8 @@ fun RecipesTab(
             Row {
                 TextButton(onClick = { scope.launch { dao.upsertMenuEntry(MenuEntryEntity(dayOffset = 0, recipeId = r.id, servings = r.baseServings)) } }) { Text("В меню") }
                 TextButton(onClick = { scope.launch { dao.upsertRecipe(r.copy(isFavorite = !r.isFavorite)) } }) { Text(if (r.isFavorite) "Убрать ★" else "В избранное") }
-            }
-            HorizontalDivider()
-        }
-    }
+}
+HorizontalDivider()
+}
+}
 }
