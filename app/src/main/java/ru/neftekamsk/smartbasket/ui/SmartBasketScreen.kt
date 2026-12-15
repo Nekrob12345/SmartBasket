@@ -1,6 +1,8 @@
 package ru.neftekamsk.smartbasket.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -12,9 +14,28 @@ import ru.neftekamsk.smartbasket.data.*
 @Composable
 fun SmartBasketScreen(dao: SmartBasketDao) {
     val context = LocalContext.current
+    var region by remember { mutableStateOf(RegionStore.get(context)) }
+    if (region == null) {
+        Column(Modifier.padding(16.dp).fillMaxSize()) {
+            Text("Выберите регион", style = MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.height(8.dp))
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(RegionStore.regions) { r ->
+                    Button(
+                        onClick = {
+                            RegionStore.save(context, r)
+                            region = r
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(r) }
+                }
+            }
+        }
+        return
+    }
+
     var tab by remember { mutableIntStateOf(0) }
     val tabs = listOf("Бюджет", "Рецепты", "Корзина", "Запасы", "Магазины")
-
     val budget by dao.observeBudget().collectAsState(initial = null)
     val products by dao.observeProducts().collectAsState(initial = emptyList())
     val pantry by dao.observePantry().collectAsState(initial = emptyList())
@@ -25,13 +46,17 @@ fun SmartBasketScreen(dao: SmartBasketDao) {
     val prices by dao.observePrices().collectAsState(initial = emptyList())
     val expenses by dao.observeExpenses().collectAsState(initial = emptyList())
 
-    val spent = expenses.sumOf { it.totalRub }
     val budgetTotal = budget?.amountRub ?: 0.0
     val budgetDays = (budget?.periodDays ?: 7).coerceAtLeast(1)
-    val budgetLeft = budgetTotal - spent
+    val budgetLeft = budgetTotal - expenses.sumOf { it.totalRub }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Умная корзина · Нефтекамск") }) },
+        topBar = {
+            TopAppBar(
+                title = { Text("Умная корзина") },
+                actions = { TextButton(onClick = { region = null }) { Text("Регион") } }
+            )
+        },
         bottomBar = {
             NavigationBar {
                 tabs.forEachIndexed { index, title ->
