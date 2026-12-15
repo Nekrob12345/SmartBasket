@@ -8,6 +8,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 
 object RegionStore {
@@ -49,13 +50,23 @@ object PhotoCache {
     fun stepsFor(title: String): List<String>? = recipeSteps[title.trim().lowercase()]
 
     suspend fun load(url: String): Bitmap? = withContext(Dispatchers.IO) {
-        cache.get(url)?.let { return@withContext it }
+        val cleanUrl = url.trim().replace("http://", "https://")
+        if (!cleanUrl.startsWith("https://")) return@withContext null
+        cache.get(cleanUrl)?.let { return@withContext it }
         runCatching {
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 7000
-                readTimeout = 7000
+            val conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 8000
+                readTimeout = 8000
+                setRequestProperty("User-Agent", "SmartBasketAndroid/1.0")
             }
-            conn.inputStream.use { BitmapFactory.decodeStream(it) }?.also { cache.put(url, it) }
+            if (conn.responseCode !in 200..299) {
+                conn.disconnect()
+                return@runCatching null
+            }
+            val bytes = conn.inputStream.use { it.readBytes() }
+            conn.disconnect()
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also { cache.put(cleanUrl, it) }
         }.getOrNull()
     }
 }
@@ -69,43 +80,52 @@ object WebRecipeLoader {
         existingRecipes: List<RecipeEntity>,
         existingProducts: List<ProductEntity>
     ): Int = withContext(Dispatchers.IO) {
-        val ch = letters.getOrNull(page) ?: return@withContext 0
-        val jsonText = runCatching {
-            val conn = (URL("https://themealdb.com").openConnection() as HttpURLConnection).apply {
+        runCatching {
+            val ch = letters.getOrNull(page) ?: return@runCatching 0
+            val endpoint = "https://themealdb.com"
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
                 connectTimeout = 8000
                 readTimeout = 8000
+                setRequestProperty("User-Agent", "SmartBasketAndroid/1.0")
             }
-            conn.inputStream.bufferedReader().use { it.readText() }
-        }.getOrNull() ?: return@withContext 0
-
-        val meals = JSONObject(jsonText).optJSONArray("meals") ?: return@withContext 0
-        val titles = existingRecipes.map { it.title.lowercase() }.toMutableSet()
-        val prodIds = existingProducts.associate { it.name.lowercase() to it.id }.toMutableMap()
-        var added = 0
-
-        for (i in 0 until minOf(meals.length(), 6)) {
-            val m = meals.getJSONObject(i)
-            val title = m.optString("strMeal").trim()
-            if (title.isEmpty() || !titles.add(title.lowercase())) continue
-            val thumb = m.optString("strMealThumb").takeIf { it.startsWith("http") }
-            val rawInstr = m.optString("strInstructions")
-                .split('\n', '\r')
-                .map { it.trim() }
-                .filter { it.length > 15 }
-            PhotoCache.putMeta(title, thumb, rawInstr)
-
-            val rid = dao.upsertRecipe(RecipeEntity(title = title, baseServings = 4))
-            for (k in 1..12) {
-                val ingName = m.optString("strIngredient$k").trim()
-                if (ingName.isEmpty() || ingName.equals("null", true)) continue
-                val key = ingName.lowercase()
-                val pid = prodIds[key] ?: dao.upsertProduct(
-                    ProductEntity(name = ingName, unit = UnitType.GRAM, defaultPackSize = 500.0)
-                ).also { prodIds[key] = it }
-                dao.upsertRecipeIngredient(RecipeIngredientEntity(rid, pid, 200.0))
+            if (conn.responseCode !in 200..299) {
+                conn.disconnect()
+                return@runCatching 0
             }
-            added++
-        }
-        added
+            val jsonText = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+            if (!jsonText.trimStart().startsWith("{")) return@runCatching 0
+
+            val meals: JSONArray = JSONObject(jsonText).optJSONArray("meals") ?: return@runCatching 0
+            val titles = existingRecipes.map { it.title.lowercase() }.toMutableSet()
+            val prodIds = existingProducts.associate { it.name.lowercase() to it.id }.toMutableMap()
+            var added = 0
+
+            for (i in 0 until minOf(meals.length(), 6)) {
+                val m = meals.optJSONObject(i) ?: continue
+                val title = m.optString("strMeal").trim()
+                if (title.isEmpty() || !titles.add(title.lowercase())) continue
+                val thumb = m.optString("strMealThumb").trim().takeIf { it.startsWith("http") }
+                val rawInstr = m.optString("strInstructions")
+                    .split('\n', '\r')
+                    .map { it.trim() }
+                    .filter { it.length > 15 }
+                PhotoCache.putMeta(title, thumb, rawInstr)
+
+                val rid = dao.upsertRecipe(RecipeEntity(title = title, baseServings = 4))
+                for (k in 1..12) {
+                    val ingName = m.optString("strIngredient$k").trim()
+                    if (ingName.isEmpty() || ingName.equals("null", true)) continue
+                    val key = ingName.lowercase()
+                    val pid = prodIds[key] ?: dao.upsertProduct(
+                        ProductEntity(name = ingName, unit = UnitType.GRAM, defaultPackSize = 500.0)
+                    ).also { prodIds[key] = it }
+                    dao.upsertRecipeIngredient(RecipeIngredientEntity(rid, pid, 200.0))
+                }
+                added++
+            }
+            added
+        }.getOrDefault(0)
     }
 }
