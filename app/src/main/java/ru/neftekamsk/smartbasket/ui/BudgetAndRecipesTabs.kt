@@ -82,7 +82,7 @@ fun RecipesTab(
     var ingAmt by remember { mutableStateOf("300") }
     val pMap = products.associateBy { it.id }
     val hMap = pantry.associateBy { it.productId }
-    val statStoreId = stores.firstOrNull { it.name == BashstatPrices.STORE_NAME }?.id
+    val statId = stores.firstOrNull { it.name == BashstatPrices.STORE_NAME }?.id
 
     fun costOf(list: List<RecipeEntity>): Pair<Double, Int> {
         val need = mutableMapOf<Long, Double>()
@@ -99,7 +99,7 @@ fun RecipesTab(
             val miss = max(0.0, amt - (hMap[pid]?.quantity ?: 0.0))
             if (miss <= 0.0) return@forEach
             val all = prices.filter { it.productId == pid }
-            val fact = all.filter { it.storeId != statStoreId }
+            val fact = all.filter { it.storeId != statId }
             val best = (fact.ifEmpty { all }).minByOrNull { it.promoPriceRub ?: it.priceRub }
             val pack = best?.packSize?.takeIf { it > 0.0 } ?: p.defaultPackSize
             val rub = best?.promoPriceRub ?: best?.priceRub
@@ -110,48 +110,42 @@ fun RecipesTab(
 
     LazyColumn {
         item {
-            OutlinedTextField(limitText, { limitText = it.filter(Char::isDigit) }, label = { Text("Сумма на подборку, ₽") }, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(limitText, { limitText = it.filter(Char::isDigit) }, label = { Text("Сумма, ₽") }, modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Button(onClick = {
                     val limit = limitText.toDoubleOrNull() ?: max(0.0, budgetTotal)
                     val sorted = recipes.sortedWith(compareByDescending<RecipeEntity> { it.isFavorite }.thenBy { costOf(listOf(it)).first })
                     val chosen = mutableListOf<RecipeEntity>()
-                    var missing = 0
+                    var miss = 0
                     for (r in sorted) {
                         val (c, u) = costOf(chosen + r)
-                        if (c <= limit) {
-                            chosen.add(r)
-                            missing = u
-                        }
+                        if (c <= limit) { chosen.add(r); miss = u }
                     }
                     picked = chosen.map { it.id }
                     val (fin, _) = costOf(chosen)
-                    summary = if (chosen.isEmpty()) "В %.0f ₽ ничего не уложилось.".format(limit)
-                    else "Блюд: ${chosen.size}, упаковками: %.2f ₽ из %.0f ₽ (без цен: $missing)".format(fin, limit)
+                    summary = if (chosen.isEmpty()) "Пусто для %.0f ₽".format(limit)
+                    else "Блюд: ${chosen.size}, %.2f ₽ (без цен: $miss)".format(fin)
                 }) { Text("Подобрать") }
                 if (picked.isNotEmpty()) {
                     OutlinedButton(onClick = {
                         scope.launch {
-                            picked.forEachIndexed { idx, id ->
+                            picked.forEachIndexed { i, id ->
                                 val r = recipes.firstOrNull { it.id == id } ?: return@forEachIndexed
-                                dao.upsertMenuEntry(MenuEntryEntity(dayOffset = idx, recipeId = r.id, servings = r.baseServings))
+                                dao.upsertMenuEntry(MenuEntryEntity(dayOffset = i, recipeId = r.id, servings = r.baseServings))
                             }
-                            summary = "Подборка добавлена в меню."
+                            summary = "Добавлено в меню."
                         }
                     }) { Text("В меню") }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(onClick = {
-                    scope.launch {
-                        val n = StarterRecipes.install(dao, recipes, products)
-                        summary = if (n > 0) "Добавлено рецептов: $n" else "База уже загружена."
-                    }
-                }) { Text("База рецептов") }
+                    scope.launch { summary = "Рецептов: ${StarterRecipes.install(dao, recipes, products)}" }
+                }) { Text("База") }
                 OutlinedButton(onClick = {
                     scope.launch {
                         val n = BashstatPrices.loadBaseline(dao, stores, products)
-                        summary = if (n < 0) "Нажмите «Цены РБ» ещё раз." else "Загружено цен РБ: $n"
+                        summary = if (n < 0) "Нажмите ещё раз" else "Цен РБ: $n"
                     }
                 }) { Text("Цены РБ") }
                 OutlinedButton(onClick = { StarterRecipes.searchWeb(context, title.ifBlank { ingName }) }) { Text("Сеть") }
@@ -160,7 +154,7 @@ fun RecipesTab(
             OutlinedTextField(title, { title = it }, label = { Text("Новый рецепт") }, modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(servings, { servings = it.filter(Char::isDigit) }, label = { Text("Порц.") }, modifier = Modifier.weight(1f))
-                OutlinedTextField(ingName, { ingName = it }, label = { Text("Ингредиент") }, modifier = Modifier.weight(2f))
+                OutlinedTextField(ingName, { ingName = it }, label = { Text("Продукт") }, modifier = Modifier.weight(2f))
                 OutlinedTextField(ingAmt, { ingAmt = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text("г") }, modifier = Modifier.weight(1f))
             }
             Button(onClick = {
@@ -177,19 +171,19 @@ fun RecipesTab(
                     title = ""
                     ingName = ""
                 }
-            }) { Text("Сохранить рецепт") }
+            }) { Text("Сохранить") }
             HorizontalDivider(Modifier.padding(vertical = 6.dp))
         }
         items(recipes) { r ->
             val (cost, noPrice) = costOf(listOf(r))
             val mark = if (r.id in picked) "✓ " else ""
             val priceText = if (noPrice > 0 && cost == 0.0) "нет цен" else "%.2f ₽".format(cost)
-            Text("$mark${if (r.isFavorite) "★ " else ""}${r.title} (${r.baseServings} порц.) — $priceText")
+            Text("$mark${if (r.isFavorite) "★ " else ""}${r.title} (${r.baseServings}) — $priceText")
             Row {
                 TextButton(onClick = { scope.launch { dao.upsertMenuEntry(MenuEntryEntity(dayOffset = 0, recipeId = r.id, servings = r.baseServings)) } }) { Text("В меню") }
-                TextButton(onClick = { scope.launch { dao.upsertRecipe(r.copy(isFavorite = !r.isFavorite)) } }) { Text(if (r.isFavorite) "Убрать ★" else "В избранное") }
-}
-HorizontalDivider()
-}
-}
+                TextButton(onClick = { scope.launch { dao.upsertRecipe(r.copy(isFavorite = !r.isFavorite)) } }) { Text(if (r.isFavorite) "Убрать ★" else "★") }
+            }
+            HorizontalDivider()
+        }
+    }
 }
