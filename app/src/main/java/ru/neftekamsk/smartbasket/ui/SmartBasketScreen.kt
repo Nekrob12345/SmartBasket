@@ -201,3 +201,327 @@ fun SmartBasketScreen(dao: SmartBasketDao) {
                             value = ingredientName,
                             onValueChange = { ingredientName = it },
                             label = { Text("Ингредиент") },
+modifier = Modifier.weight(2f)
+)
+OutlinedTextField(
+value = ingredientAmount,
+onValueChange = { ingredientAmount = it.filter { ch -> ch.isDigit() || ch == '.' } },
+label = { Text("Кол-во, г") },
+modifier = Modifier.weight(1f)
+)
+}
+Spacer(Modifier.height(8.dp))
+Button(onClick = {
+if (recipeTitle.isBlank()) return@Button
+val servings = (baseServings.toIntOrNull() ?: 1).coerceAtLeast(1)
+val amount = ingredientAmount.toDoubleOrNull() ?: 0.0
+scope.launch {
+val rId = dao.upsertRecipe(
+RecipeEntity(title = recipeTitle.trim(), baseServings = servings)
+)
+if (ingredientName.isNotBlank() && amount > 0.0) {
+val existing = products.firstOrNull {
+it.name.equals(ingredientName.trim(), ignoreCase = true)
+}
+val pId = existing?.id ?: dao.upsertProduct(
+ProductEntity(
+name = ingredientName.trim(),
+unit = UnitType.GRAM,
+defaultPackSize = 900.0
+)
+)
+dao.upsertRecipeIngredient(
+RecipeIngredientEntity(
+recipeId = rId,
+productId = pId,
+amountForBaseServings = amount
+)
+)
+}
+recipeTitle = ""
+ingredientName = ""
+}
+}) {
+Text("Сохранить рецепт")
+}
+Spacer(Modifier.height(10.dp))
+val filteredRecipes = recipes.filter { recipe ->
+val cost = estimateRecipePacksRub(recipe)
+!onlyInBudget || budgetTotal <= 0.0 || cost == null || cost <= budgetLeft
+}
+if (filteredRecipes.isEmpty()) {
+Text("Под текущий бюджет рецептов пока нет.")
+} else {
+LazyColumn {
+items(filteredRecipes) { recipe ->
+val cost = estimateRecipePacksRub(recipe)
+val costLabel = if (cost != null) {
+"целыми упаковками ~ %.2f ₽".format(cost)
+} else {
+"укажите цены во вкладке «Магазины»"
+}
+Text("${if (recipe.isFavorite) "★ " else ""}${recipe.title} (${recipe.baseServings} порц.) — $costLabel")
+Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+TextButton(onClick = {
+scope.launch {
+dao.upsertMenuEntry(
+MenuEntryEntity(
+dayOffset = 0,
+recipeId = recipe.id,
+servings = recipe.baseServings
+)
+)
+}
+}) {
+Text("В меню")
+}
+TextButton(onClick = {
+scope.launch {
+dao.upsertRecipe(recipe.copy(isFavorite = !recipe.isFavorite))
+}
+}) {
+Text(if (recipe.isFavorite) "Убрать из избранного" else "В избранное")
+}
+}
+HorizontalDivider(Modifier.padding(vertical = 6.dp))
+}
+}
+}
+}
+2 -> {
+val lines = BasketCalculator.buildShoppingList(
+products, recipes, ingredients, menu, pantry, prices, null
+)
+if (lines.isEmpty()) {
+Text("Список покупок пуст. Добавьте рецепты в меню.")
+} else {
+LazyColumn {
+items(lines) { line ->
+Text(
+"${line.product.name}: нужно ${line.missingAmount} ${line.product.unit.label}, " +
+"упаковок: ${line.packsToBuy} × ${line.packSizeUsed} ${line.product.unit.label}"
+)
+Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+TextButton(onClick = {
+PriceTools.openStoreSearch(context, "Пятёрочка", line.product.name)
+}) {
+Text("Найти в Пятёрочке")
+}
+TextButton(onClick = {
+PriceTools.openStoreSearch(context, "Магнит", line.product.name)
+}) {
+Text("Найти в Магните")
+}
+}
+HorizontalDivider(Modifier.padding(vertical = 6.dp))
+}
+}
+}
+}
+3 -> {
+var name by remember { mutableStateOf("") }
+var qty by remember { mutableStateOf("") }
+var pack by remember { mutableStateOf("900") }
+OutlinedTextField(
+value = name,
+onValueChange = { name = it },
+label = { Text("Продукт (например, Рис)") },
+modifier = Modifier.fillMaxWidth()
+)
+Spacer(Modifier.height(8.dp))
+OutlinedTextField(
+value = qty,
+onValueChange = { qty = it.filter { ch -> ch.isDigit() || ch == '.' } },
+label = { Text("Остаток дома, г") },
+modifier = Modifier.fillMaxWidth()
+)
+Spacer(Modifier.height(8.dp))
+OutlinedTextField(
+value = pack,
+onValueChange = { pack = it.filter { ch -> ch.isDigit() || ch == '.' } },
+label = { Text("Размер упаковки в магазине, г") },
+modifier = Modifier.fillMaxWidth()
+)
+Spacer(Modifier.height(8.dp))
+Button(onClick = {
+val q = qty.toDoubleOrNull() ?: return@Button
+val p = pack.toDoubleOrNull()?.takeIf { it > 0 } ?: 1.0
+if (name.isBlank()) return@Button
+scope.launch {
+val id = dao.upsertProduct(
+ProductEntity(
+name = name.trim(),
+unit = UnitType.GRAM,
+defaultPackSize = p
+)
+)
+dao.upsertPantryItem(PantryItemEntity(productId = id, quantity = q))
+name = ""
+qty = ""
+}
+}) {
+Text("Добавить в запасы")
+}
+}
+4 -> {
+var selectedStoreId by remember(stores) {
+mutableStateOf(stores.firstOrNull()?.id)
+}
+var priceProduct by remember { mutableStateOf("") }
+var pricePack by remember { mutableStateOf("900") }
+var priceRegular by remember { mutableStateOf("") }
+var pricePromo by remember { mutableStateOf("") }
+var csvText by remember { mutableStateOf("") }
+var importStatus by remember { mutableStateOf("") }
+val csvPicker = rememberLauncherForActivityResult(
+contract = ActivityResultContracts.GetContent()
+) { uri ->
+if (uri != null) {
+val text = runCatching {
+context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText().orEmpty()
+}.getOrDefault("")
+csvText = text
+}
+}
+LazyColumn {
+item {
+Text("Закрытые API «Пятёрочки» и «Магнита» недоступны: используйте быстрый поиск, ручной ввод или импорт CSV.")
+Spacer(Modifier.height(8.dp))
+Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+stores.take(3).forEach { store ->
+FilterChip(
+selected = selectedStoreId == store.id,
+onClick = { selectedStoreId = store.id },
+label = { Text(store.name) }
+)
+}
+}
+Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+stores.drop(3).forEach { store ->
+FilterChip(
+selected = selectedStoreId == store.id,
+onClick = { selectedStoreId = store.id },
+label = { Text(store.name) }
+)
+}
+}
+Spacer(Modifier.height(6.dp))
+OutlinedTextField(
+value = priceProduct,
+onValueChange = { priceProduct = it },
+label = { Text("Товар") },
+modifier = Modifier.fillMaxWidth()
+)
+Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+Button(onClick = {
+if (priceProduct.isNotBlank()) {
+PriceTools.openStoreSearch(context, "Пятёрочка", priceProduct)
+}
+}) {
+Text("Поиск Пятёрочка")
+}
+Button(onClick = {
+if (priceProduct.isNotBlank()) {
+PriceTools.openStoreSearch(context, "Магнит", priceProduct)
+}
+}) {
+Text("Поиск Магнит")
+}
+}
+Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+OutlinedTextField(
+value = pricePack,
+onValueChange = { pricePack = it.filter { ch -> ch.isDigit() || ch == '.' } },
+label = { Text("Упаковка, г") },
+modifier = Modifier.weight(1f)
+)
+OutlinedTextField(
+value = priceRegular,
+onValueChange = { priceRegular = it.filter { ch -> ch.isDigit() || ch == '.' } },
+label = { Text("Цена, ₽") },
+modifier = Modifier.weight(1f)
+)
+OutlinedTextField(
+value = pricePromo,
+onValueChange = { pricePromo = it.filter { ch -> ch.isDigit() || ch == '.' } },
+label = { Text("Акция, ₽") },
+modifier = Modifier.weight(1f)
+)
+}
+Spacer(Modifier.height(6.dp))
+Button(onClick = {
+val storeId = selectedStoreId ?: return@Button
+val pack = pricePack.toDoubleOrNull()?.takeIf { it > 0 } ?: return@Button
+val regular = priceRegular.toDoubleOrNull() ?: return@Button
+val promo = pricePromo.toDoubleOrNull()
+if (priceProduct.isBlank()) return@Button
+scope.launch {
+val existing = products.firstOrNull {
+it.name.equals(priceProduct.trim(), ignoreCase = true)
+}
+val prodId = existing?.id ?: dao.upsertProduct(
+ProductEntity(
+name = priceProduct.trim(),
+unit = UnitType.GRAM,
+defaultPackSize = pack
+)
+)
+dao.upsertPrice(
+StorePriceEntity(
+storeId = storeId,
+productId = prodId,
+packSize = pack,
+priceRub = regular,
+promoPriceRub = promo,
+source = PriceSource.MANUAL,
+updatedAtMillis = System.currentTimeMillis()
+)
+)
+importStatus = "Сохранено: ${priceProduct.trim()}"
+}
+}) {
+Text("Сохранить цену")
+}
+Spacer(Modifier.height(10.dp))
+Text("Импорт CSV: Магазин;Продукт;г;Упаковка;Цена;Акция")
+OutlinedTextField(
+value = csvText,
+onValueChange = { csvText = it },
+label = { Text("Строки CSV") },
+modifier = Modifier.fillMaxWidth().height(90.dp)
+)
+Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+OutlinedButton(onClick = { csvPicker.launch("text/*") }) {
+Text("Выбрать CSV-файл")
+}
+Button(onClick = {
+scope.launch {
+val res = PriceTools.importCsv(csvText, dao, stores, products)
+importStatus = "Импортировано: ${res.importedRows}, пропущено: ${res.skippedRows}"
+}
+}) {
+Text("Импортировать")
+}
+}
+if (importStatus.isNotEmpty()) {
+Spacer(Modifier.height(4.dp))
+Text(importStatus)
+}
+Spacer(Modifier.height(10.dp))
+}
+val comparison = BasketCalculator.compareStores(
+stores, products, recipes, ingredients, menu, pantry, prices
+)
+items(comparison) { item ->
+Text(
+"${item.store.name}: %.2f ₽ (без цены позиций: ${item.missingPricesCount}, выгода по акциям: %.2f ₽)"
+.format(item.totalRub, item.promoSavingsRub)
+)
+HorizontalDivider(Modifier.padding(vertical = 6.dp))
+}
+}
+}
+}
+}
+}
+}
